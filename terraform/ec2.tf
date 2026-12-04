@@ -15,6 +15,23 @@ data "aws_ami" "al2023" {
     values = ["hvm"]
   }
 }
+# Select an EC2 subnet in a zone that supports the lab's t3.medium instances.
+# Keep the RDS subnet group unchanged so the existing database is preserved.
+data "aws_subnets" "ec2" {
+  filter {
+    name   = "vpc-id"
+    values = [data.aws_vpc.default.id]
+  }
+  filter {
+    name   = "default-for-az"
+    values = ["true"]
+  }
+  filter {
+    name   = "availability-zone"
+    values = var.aws_region == "us-east-1" ? ["us-east-1a", "us-east-1b", "us-east-1c", "us-east-1d", "us-east-1f"] : ["us-west-2a", "us-west-2b", "us-west-2c", "us-west-2d"]
+  }
+}
+
 resource "aws_instance" "server" {
   for_each = {
     app   = { instance_type = var.app_instance_type, sg = aws_security_group.app.id, disk = 20 }
@@ -22,7 +39,7 @@ resource "aws_instance" "server" {
   }
   ami                         = data.aws_ami.al2023.id
   instance_type               = each.value.instance_type
-  subnet_id                   = local.subnet_ids[0]
+  subnet_id                   = sort(tolist(data.aws_subnets.ec2.ids))[0]
   associate_public_ip_address = true
   vpc_security_group_ids      = [each.value.sg]
   key_name                    = var.key_name == "" ? null : var.key_name
