@@ -31,6 +31,7 @@ resource "aws_security_group" "db" {
   vpc_id      = data.aws_vpc.default.id
 }
 resource "aws_vpc_security_group_ingress_rule" "http" {
+  count             = var.admin_cidr == "" ? 0 : 1
   security_group_id = aws_security_group.app.id
   cidr_ipv4         = var.admin_cidr
   from_port         = 80
@@ -38,7 +39,7 @@ resource "aws_vpc_security_group_ingress_rule" "http" {
   ip_protocol       = "tcp"
 }
 resource "aws_vpc_security_group_ingress_rule" "ssh" {
-  for_each          = var.key_name == "" ? {} : { app = aws_security_group.app.id, sonar = aws_security_group.sonar.id }
+  for_each          = var.key_name == "" || var.admin_cidr == "" ? {} : { app = aws_security_group.app.id, sonar = aws_security_group.sonar.id }
   security_group_id = each.value
   cidr_ipv4         = var.admin_cidr
   from_port         = 22
