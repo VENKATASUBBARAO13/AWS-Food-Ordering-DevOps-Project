@@ -1,0 +1,27 @@
+# Dependencies and build output
+node_modules/
+build/
+dist/
+coverage/
+*.log
+
+# Local secrets and credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Terraform local files and sensitive state
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+*.tfvars
+*.tfvars.json
+!*.tfvars.example
+crash.log
+
+# Editor and OS files
+.DS_Store
+Thumbs.db
