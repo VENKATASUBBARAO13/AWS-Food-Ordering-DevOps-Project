@@ -1,0 +1,75 @@
+name: FoodRush CI - Build and push to ECR
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: foodrush-image-publish
+  cancel-in-progress: false
+
+jobs:
+  test:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Frontend unit tests
+        run: docker run --rm -v "$GITHUB_WORKSPACE:/work:ro" -w /work/frontend node:22-alpine npm test
+      - name: Backend unit tests
+        run: docker run --rm -v "$GITHUB_WORKSPACE:/work:ro" -w /work/backend node:22-alpine npm test
+
+  quality:
+    needs: test
+    uses: ./.github/workflows/sonarqube.yml
+    secrets: inherit
+
+  publish:
+    needs: quality
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
+      IMAGE_TAG: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - name: Authenticate to Amazon ECR
+        shell: bash
+        run: |
+          set -euo pipefail
+          account=$(aws sts get-caller-identity --query Account --output text)
+          registry="$account.dkr.ecr.$AWS_REGION.amazonaws.com"
+          aws ecr get-login-password --region "$AWS_REGION" | docker login --username AWS --password-stdin "$registry"
+          echo "ECR_REGISTRY=$registry" >> "$GITHUB_ENV"
+      - name: Build both Docker images
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker build --platform linux/amd64 -t "$ECR_REGISTRY/foodrush-frontend:$IMAGE_TAG" frontend
+          docker build --platform linux/amd64 -t "$ECR_REGISTRY/foodrush-backend:$IMAGE_TAG" backend
+      - name: Push both images to ECR
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker push "$ECR_REGISTRY/foodrush-frontend:$IMAGE_TAG"
+          docker push "$ECR_REGISTRY/foodrush-backend:$IMAGE_TAG"
+          {
+            echo "### Published FoodRush images"
+            echo ""
+            echo "- Frontend: `$ECR_REGISTRY/foodrush-frontend:$IMAGE_TAG`"
+            echo "- Backend: `$ECR_REGISTRY/foodrush-backend:$IMAGE_TAG`"
+            echo ""
+            echo "Use the same commit SHA tag for both services."
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Log out of ECR
+        if: always() && env.ECR_REGISTRY != ''
+        run: docker logout "$ECR_REGISTRY"
