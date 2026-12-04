@@ -19,26 +19,27 @@ export const menu = [
   { id: 502, restaurantId: 5, name: "Vanilla ice cream", description: "Creamy vanilla ice cream, two scoops.", price: 109, veg: true, image: "https://images.unsplash.com/photo-1563805042-7684c019e1cb?w=640&auto=format&fit=crop&q=80" }
 ];
 export const categories = ["All", ...restaurants.map(r => r.category)];
-export function filterMenu({ search = "", category = "All", restaurantId = null, vegOnly = false } = {}) {
+export function filterMenu({ search = "", category = "All", restaurantId = null, vegOnly = false } = {}, availableMenu = menu, availableRestaurants = restaurants) {
   const query = search.trim().toLowerCase();
-  return menu.filter(item => {
-    const restaurant = restaurants.find(r => r.id === item.restaurantId);
+  return availableMenu.filter(item => {
+    const restaurant = availableRestaurants.find(r => r.id === item.restaurantId);
+    if (!restaurant) return false;
     return (category === "All" || restaurant.category === category)
       && (restaurantId === null || item.restaurantId === restaurantId)
       && (!vegOnly || item.veg)
       && (!query || [item.name, item.description, restaurant.name, restaurant.cuisine].join(" ").toLowerCase().includes(query));
   });
 }
-export function changeQuantity(cart, id, delta) {
-  if (!menu.some(item => item.id === id)) return cart;
+export function changeQuantity(cart, id, delta, availableMenu = menu) {
+  if (!availableMenu.some(item => item.id === id)) return cart;
   const quantity = Math.max(0, Math.min(99, (cart[id] || 0) + delta));
   const next = { ...cart };
   if (quantity) next[id] = quantity;
   else delete next[id];
   return next;
 }
-export function cartSummary(cart) {
-  const lines = menu.filter(item => Number.isInteger(cart[item.id]) && cart[item.id] > 0)
+export function cartSummary(cart, availableMenu = menu) {
+  const lines = availableMenu.filter(item => Number.isInteger(cart[item.id]) && cart[item.id] > 0)
     .map(item => ({ ...item, quantity: cart[item.id], subtotal: item.price * cart[item.id] }));
   return { lines, count: lines.reduce((n, line) => n + line.quantity, 0), total: lines.reduce((n, line) => n + line.subtotal, 0) };
 }
