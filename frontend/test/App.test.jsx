@@ -16,14 +16,14 @@ function mockApi(orderResponse = response({ id: "demo-123", total: 249 })) {
   vi.stubGlobal("fetch", fetchMock);
   return fetchMock;
 }
-async function openCart() {
+function openCart() {
   fireEvent.click(screen.getByRole("button", { name: /Your cart/ }));
   return screen.getByRole("dialog", { name: "Your cart" });
 }
 async function readyToOrder() {
   render(<App />);
   fireEvent.click(screen.getByRole("button", { name: "Add Hyderabadi chicken biryani" }));
-  const dialog = await openCart();
+  const dialog = openCart();
   const checkout = within(dialog).getByRole("button", { name: "Place demo order" });
   await waitFor(() => expect(checkout.disabled).toBe(false));
   return { dialog, checkout };
@@ -71,7 +71,7 @@ describe("FoodRush checkout and API integration", () => {
     render(<App />);
     expect(await screen.findByText(/Preview mode: API unavailable/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Add Hyderabadi chicken biryani" }));
-    const dialog = await openCart();
+    const dialog = openCart();
     expect(within(dialog).getByRole("button", { name: "Place demo order" }).disabled).toBe(true);
   });
 
@@ -85,7 +85,7 @@ describe("FoodRush checkout and API integration", () => {
     localStorage.setItem(key, JSON.stringify({ 101: 2, 102: -1, invalid: 4, 201: 1.5 }));
     mockApi();
     render(<App />);
-    const dialog = await openCart();
+    const dialog = openCart();
     expect(within(dialog).getByText("Hyderabadi chicken biryani")).toBeTruthy();
     expect(within(dialog).queryByText("Paneer biryani")).toBeNull();
     expect(within(dialog).getByText("2")).toBeTruthy();
@@ -96,7 +96,7 @@ describe("FoodRush checkout and API integration", () => {
     localStorage.setItem(key, "{invalid");
     mockApi();
     render(<App />);
-    const dialog = await openCart();
+    const dialog = openCart();
     expect(within(dialog).getByText("Your cart is empty")).toBeTruthy();
     await waitFor(() => expect(screen.queryByText(/Connecting to the food catalog/)).toBeNull());
   });
@@ -105,7 +105,55 @@ describe("FoodRush checkout and API integration", () => {
     localStorage.setItem(key, "[]");
     mockApi();
     render(<App />);
-    const dialog = await openCart();
+    const dialog = openCart();
+    expect(within(dialog).getByText("Your cart is empty")).toBeTruthy();
+    await waitFor(() => expect(screen.queryByText(/Connecting to the food catalog/)).toBeNull());
+  });
+
+  test("closes the cart using the close button, backdrop or Escape", async () => {
+    mockApi();
+    render(<App />);
+    await waitFor(() => expect(screen.queryByText(/Connecting to the food catalog/)).toBeNull());
+    let dialog = openCart();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close cart" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    openCart();
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss cart overlay" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    dialog = openCart();
+    fireEvent.keyDown(dialog, { key: "Tab" });
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  test("filters API data and updates cart quantities", async () => {
+    mockApi();
+    render(<App />);
+    await waitFor(() => expect(screen.queryByText(/Connecting to the food catalog/)).toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "Biryani", exact: true }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Veg only" }));
+    expect(screen.queryByText("Hyderabadi chicken biryani")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Add Paneer biryani" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add one Paneer biryani" }));
+    fireEvent.click(screen.getByRole("button", { name: "Remove one Paneer biryani" }));
+    const dialog = openCart();
+    expect(within(dialog).getByText("Paneer biryani")).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Clear cart" }));
+    expect(within(dialog).getByText("Your cart is empty")).toBeTruthy();
+  });
+
+  test("limits restored cart quantities and tolerates null storage", async () => {
+    mockApi();
+    localStorage.setItem(key, JSON.stringify({ 101: 150 }));
+    const view = render(<App />);
+    let dialog = openCart();
+    expect(within(dialog).getByText("99")).toBeTruthy();
+    await waitFor(() => expect(screen.queryByText(/Connecting to the food catalog/)).toBeNull());
+    view.unmount();
+    localStorage.setItem(key, "null");
+    render(<App />);
+    dialog = openCart();
     expect(within(dialog).getByText("Your cart is empty")).toBeTruthy();
     await waitFor(() => expect(screen.queryByText(/Connecting to the food catalog/)).toBeNull());
   });
