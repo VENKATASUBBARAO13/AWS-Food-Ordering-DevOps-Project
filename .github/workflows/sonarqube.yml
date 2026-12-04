@@ -18,6 +18,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - name: Generate frontend coverage
+        working-directory: frontend
+        run: |
+          npm install --no-audit --no-fund
+          npm run test:coverage
+          sed -i 's|^SF:src/|SF:frontend/src/|' coverage/lcov.info
       - uses: aws-actions/configure-aws-credentials@v4
         with:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
