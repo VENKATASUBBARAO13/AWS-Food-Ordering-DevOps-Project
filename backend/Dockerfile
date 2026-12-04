@@ -9,7 +9,10 @@ WORKDIR /app
 COPY --from=dependencies --chown=node:node /app/node_modules ./node_modules
 COPY --chown=node:node package.json ./
 COPY --chown=node:node src ./src
-ADD --chmod=644 https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem /app/certs/rds-global-bundle.pem
+RUN mkdir -p /app/certs && chmod 0755 /app/certs
+ADD https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem /app/certs/rds-global-bundle.pem
+RUN chmod 0755 /app/certs && chmod 0644 /app/certs/rds-global-bundle.pem
 USER node
+RUN node -e "require('node:tls').createSecureContext({ca: require('node:fs').readFileSync('/app/certs/rds-global-bundle.pem')})"
 EXPOSE 5000
 CMD ["node", "src/server.js"]
