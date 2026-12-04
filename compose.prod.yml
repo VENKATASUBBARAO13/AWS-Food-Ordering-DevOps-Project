@@ -6,6 +6,7 @@ services:
       PORT: "5000"
       DB_HOST: ${DB_HOST:?Set DB_HOST}
       DB_PORT: "3306"
+      DB_SSL_CA: /app/certs/rds-global-bundle.pem
       DB_NAME: foodrush
       DB_USER: ${DB_USER:?Set DB_USER}
       DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD}
