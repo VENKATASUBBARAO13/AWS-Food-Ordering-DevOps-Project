@@ -7,11 +7,12 @@ variable "aws_region" {
   }
 }
 variable "admin_cidr" {
-  description = "Your public IPv4 address with /32, for HTTP testing and optional SSH."
+  description = "Optional public IPv4 /32 for HTTP testing and SSH; empty disables inbound internet access."
   type        = string
+  default     = ""
   validation {
-    condition     = can(cidrnetmask(var.admin_cidr)) && endswith(var.admin_cidr, "/32")
-    error_message = "Use a single public IPv4 address in CIDR form, for example 203.0.113.10/32."
+    condition     = var.admin_cidr == "" || (can(cidrnetmask(var.admin_cidr)) && endswith(var.admin_cidr, "/32"))
+    error_message = "Leave empty or use a single public IPv4 address in CIDR form, for example 203.0.113.10/32."
   }
 }
 variable "key_name" {
