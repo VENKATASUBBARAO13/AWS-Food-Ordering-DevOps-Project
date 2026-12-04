@@ -1,0 +1,84 @@
+name: Terraform infrastructure
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Terraform operation
+        type: choice
+        options: [plan, apply, destroy]
+        default: plan
+        required: true
+
+permissions:
+  contents: read
+concurrency:
+  group: foodrush-terraform
+  cancel-in-progress: false
+
+jobs:
+  infrastructure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      TF_IN_AUTOMATION: "true"
+      TF_INPUT: "false"
+      TF_VAR_aws_region: ${{ vars.AWS_REGION || 'us-east-1' }}
+      TF_VAR_admin_cidr: ${{ vars.ADMIN_CIDR }}
+      TF_VAR_key_name: ${{ vars.EC2_KEY_NAME }}
+      TF_VAR_db_password: ${{ secrets.DB_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: ${{ env.TF_VAR_aws_region }}
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.12.2
+          terraform_wrapper: false
+      - name: Prepare private state bucket
+        shell: bash
+        run: |
+          set -euo pipefail
+          account=$(aws sts get-caller-identity --query Account --output text)
+          region="$TF_VAR_aws_region"
+          bucket="foodrush-tfstate-${account}-${region}"
+          if ! aws s3api head-bucket --bucket "$bucket" 2>/dev/null; then
+            if [[ "${{ inputs.operation }}" == "destroy" ]]; then
+              echo "State bucket missing; refusing destroy without state."
+              exit 1
+            fi
+            if [[ "$region" == "us-east-1" ]]; then
+              aws s3api create-bucket --bucket "$bucket" --region "$region"
+            else
+              aws s3api create-bucket --bucket "$bucket" --region "$region" --create-bucket-configuration LocationConstraint="$region"
+            fi
+          fi
+          aws s3api put-public-access-block --bucket "$bucket" --public-access-block-configuration BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
+          aws s3api put-bucket-encryption --bucket "$bucket" --server-side-encryption-configuration '{"Rules":[{"ApplyServerSideEncryptionByDefault":{"SSEAlgorithm":"AES256"}}]}'
+          aws s3api put-bucket-versioning --bucket "$bucket" --versioning-configuration Status=Enabled
+          echo "TF_STATE_BUCKET=$bucket" >> "$GITHUB_ENV"
+      - name: Terraform init
+        working-directory: terraform
+        run: terraform init -backend-config="bucket=$TF_STATE_BUCKET" -backend-config="key=foodrush/terraform.tfstate" -backend-config="region=$TF_VAR_aws_region" -backend-config="encrypt=true" -backend-config="use_lockfile=true"
+      - name: Validate
+        working-directory: terraform
+        run: terraform validate
+      - name: Plan
+        if: inputs.operation != 'destroy'
+        working-directory: terraform
+        run: terraform plan -lock-timeout=2m -out=tfplan
+      - name: Apply
+        if: inputs.operation == 'apply'
+        working-directory: terraform
+        run: terraform apply -lock-timeout=2m tfplan
+      - name: Destroy sandbox resources
+        if: inputs.operation == 'destroy'
+        working-directory: terraform
+        run: terraform destroy -lock-timeout=2m -auto-approve
+      - name: Outputs
+        if: inputs.operation == 'apply'
+        working-directory: terraform
+        run: terraform output
