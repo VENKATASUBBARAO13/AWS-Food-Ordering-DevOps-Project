@@ -1,0 +1,18 @@
+CREATE TABLE IF NOT EXISTS restaurants (
+ id INT PRIMARY KEY, name VARCHAR(120) NOT NULL, cuisine VARCHAR(150) NOT NULL,
+ rating DECIMAL(2,1) NOT NULL, eta VARCHAR(30) NOT NULL, category VARCHAR(50) NOT NULL, color CHAR(7) NOT NULL
+);
+CREATE TABLE IF NOT EXISTS menu_items (
+ id INT PRIMARY KEY, restaurant_id INT NOT NULL, name VARCHAR(150) NOT NULL, description VARCHAR(500) NOT NULL,
+ price INT UNSIGNED NOT NULL, veg BOOLEAN NOT NULL, image VARCHAR(1000) NOT NULL DEFAULT '',
+ FOREIGN KEY (restaurant_id) REFERENCES restaurants(id)
+);
+CREATE TABLE IF NOT EXISTS orders (
+ id CHAR(36) PRIMARY KEY, total INT UNSIGNED NOT NULL, status ENUM('placed','preparing','delivered','cancelled') NOT NULL DEFAULT 'placed',
+ created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS order_items (
+ id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY, order_id CHAR(36) NOT NULL, menu_item_id INT NOT NULL,
+ item_name VARCHAR(150) NOT NULL, quantity INT UNSIGNED NOT NULL, unit_price INT UNSIGNED NOT NULL,
+ FOREIGN KEY (order_id) REFERENCES orders(id), FOREIGN KEY (menu_item_id) REFERENCES menu_items(id)
+);
