@@ -1,0 +1,22 @@
+# Local database only; never use these demo credentials on AWS.
+services:
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_ROOT_PASSWORD: local_root_only
+      MYSQL_DATABASE: foodrush
+      MYSQL_USER: foodrush
+      MYSQL_PASSWORD: foodrush_local_only
+    ports:
+      - "127.0.0.1:3307:3306"
+    volumes:
+      - foodrush_mysql:/var/lib/mysql
+      - ./database/01-schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+      - ./database/02-seed.sql:/docker-entrypoint-initdb.d/02-seed.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+volumes:
+  foodrush_mysql:
