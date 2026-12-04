@@ -65,8 +65,8 @@ jobs:
           {
             echo "### Published FoodRush images"
             echo ""
-            echo "- Frontend: `$ECR_REGISTRY/foodrush-frontend:$IMAGE_TAG`"
-            echo "- Backend: `$ECR_REGISTRY/foodrush-backend:$IMAGE_TAG`"
+            printf -- '- Frontend: %s\n' "$ECR_REGISTRY/foodrush-frontend:$IMAGE_TAG"
+            printf -- '- Backend: %s\n' "$ECR_REGISTRY/foodrush-backend:$IMAGE_TAG"
             echo ""
             echo "Use the same commit SHA tag for both services."
           } >> "$GITHUB_STEP_SUMMARY"
