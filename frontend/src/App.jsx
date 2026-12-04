@@ -58,9 +58,17 @@ export default function App() {
         if (!controller.signal.aborted) setApiState("offline");
       }
     }
-    load();
+    void load();
     return () => controller.abort();
   }, []);
+  useEffect(() => {
+    if (!cartOpen) return;
+    function handleEscape(event) {
+      if (event.key === "Escape") setCartOpen(false);
+    }
+    document.addEventListener("keydown", handleEscape);
+    return () => document.removeEventListener("keydown", handleEscape);
+  }, [cartOpen]);
   async function placeOrder() {
     if (placing || apiState !== "connected" || !summary.count) return;
     setPlacing(true);
@@ -113,10 +121,10 @@ export default function App() {
       </section>
     </main>
     <footer><div className="container footer-inner"><strong>FoodRush</strong><span>Independent educational food-ordering demo. Sample menus and prices.</span><span>Built for cloud & DevOps practice.</span></div></footer>
-    {cartOpen && <div className="overlay" onClick={() => setCartOpen(false)}><aside className="cart-panel" role="dialog" aria-modal="true" aria-label="Your cart" onClick={e => e.stopPropagation()} onKeyDown={e => { if (e.key === "Escape") setCartOpen(false); }}>
+    {cartOpen && <div className="overlay"><button type="button" className="cart-backdrop" aria-label="Dismiss cart overlay" tabIndex={-1} onClick={() => setCartOpen(false)} /><aside className="cart-panel" role="dialog" aria-modal="true" aria-label="Your cart">
       <div className="section-heading"><div><p className="eyebrow">YOUR SELECTION</p><h2>Your cart</h2></div><button className="close" autoFocus aria-label="Close cart" onClick={() => setCartOpen(false)}>×</button></div>
       <div className="cart-lines">{order && <div role="status"><h3>Order placed!</h3><p>Demo order ID: {order.id}</p><p>Total: {money(order.total)}</p></div>}{orderError && <p role="alert">{orderError}</p>}{summary.lines.length ? summary.lines.map(item => <div className="cart-line" key={item.id}><div><strong>{item.name}</strong><p>{money(item.subtotal)}</p></div><Quantity name={item.name} quantity={item.quantity} onChange={delta => update(item.id, delta)}/></div>) : <div className="empty"><h3>Your cart is empty</h3><p>Add something delicious to get started.</p><button className="primary" onClick={() => setCartOpen(false)}>Browse food</button></div>}</div>
-      {summary.count > 0 && <div className="cart-total"><div><strong>Subtotal</strong><strong>{money(summary.total)}</strong></div><p>Demo order only. No payment or actual delivery.</p><button className="primary" disabled={placing || apiState !== "connected"} onClick={placeOrder}>{placing ? "Placing order…" : "Place demo order"}</button><button className="text-button" disabled={placing} onClick={() => setCart({})}>Clear cart</button></div>}
+      {summary.count > 0 && <div className="cart-total"><div><strong>Subtotal</strong><strong>{money(summary.total)}</strong></div><p>Demo order only. No payment or actual delivery.</p><button className="primary" disabled={placing || apiState !== "connected"} onClick={() => { void placeOrder(); }}>{placing ? "Placing order…" : "Place demo order"}</button><button className="text-button" disabled={placing} onClick={() => setCart({})}>Clear cart</button></div>}
     </aside></div>}
   </>;
 }
