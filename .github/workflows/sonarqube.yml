@@ -1,0 +1,75 @@
+name: SonarQube code quality
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: foodrush-sonarqube
+  cancel-in-progress: false
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: ${{ vars.AWS_REGION || 'us-east-1' }}
+      - name: Install Session Manager plugin if needed
+        run: |
+          if ! command -v session-manager-plugin >/dev/null; then
+            curl -fsSL https://s3.amazonaws.com/session-manager-downloads/plugin/latest/ubuntu_64bit/session-manager-plugin.deb -o /tmp/session-manager-plugin.deb
+            sudo dpkg -i /tmp/session-manager-plugin.deb
+          fi
+      - name: Analyze through private SSM tunnel
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_HOST_URL: http://127.0.0.1:9000
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$SONAR_TOKEN" || { echo "SONAR_TOKEN secret is missing"; exit 1; }
+          target=$(aws ec2 describe-instances --filters "Name=tag:Name,Values=foodrush-sonar" "Name=instance-state-name,Values=running" --query 'Reservations[].Instances[].InstanceId' --output text)
+          [[ "$target" =~ ^i-[0-9a-f]+$ ]] || { echo "Expected exactly one running foodrush-sonar instance"; exit 1; }
+          docker pull sonarsource/sonar-scanner-cli
+          log=$(mktemp)
+          aws ssm start-session --target "$target" --document-name AWS-StartPortForwardingSession --parameters '{"portNumber":["9000"],"localPortNumber":["9000"]}' >"$log" 2>&1 &
+          tunnel_pid=$!
+          cleanup() {
+            sid=$(sed -n 's/.*Starting session with SessionId: \([^[:space:]]*\).*/\1/p' "$log" | head -n1)
+            if [[ -n "$sid" ]]; then
+              aws ssm terminate-session --session-id "$sid" >/dev/null 2>&1 || true
+            fi
+            kill "$tunnel_pid" 2>/dev/null || true
+            rm -f "$log"
+          }
+          trap cleanup EXIT
+          ready=false
+          for attempt in {1..45}; do
+            if ! kill -0 "$tunnel_pid" 2>/dev/null; then
+              cat "$log"
+              exit 1
+            fi
+            if curl -fsS --max-time 3 "$SONAR_HOST_URL/api/system/status" | jq -e '.status == "UP"' >/dev/null; then
+              ready=true
+              break
+            fi
+            sleep 2
+          done
+          if [[ "$ready" != true ]]; then
+            cat "$log"
+            echo "SonarQube did not become reachable through SSM."
+            exit 1
+          fi
+          docker run --rm --network host --user "$(id -u):$(id -g)" \
+            -e SONAR_HOST_URL -e SONAR_TOKEN -e SONAR_USER_HOME=/tmp/foodrush-cache \
+            -v "$GITHUB_WORKSPACE:/usr/src" sonarsource/sonar-scanner-cli \
+            -Dsonar.working.directory=/tmp/foodrush-scan
