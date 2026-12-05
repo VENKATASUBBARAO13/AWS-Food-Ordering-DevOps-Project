@@ -1,0 +1,144 @@
+name: FoodRush - Full Environment Setup
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: "Confirm this is a fresh sandbox (type FRESH)"
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: foodrush-full-setup
+  cancel-in-progress: false
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    env:
+      CONFIRM: ${{ inputs.confirm }}
+      AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
+      ADMIN_CIDR: ${{ vars.ADMIN_CIDR }}
+      DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
+      APP_DB_PASSWORD: ${{ secrets.APP_DB_PASSWORD }}
+      GRAFANA_ADMIN_PASSWORD: ${{ secrets.GRAFANA_ADMIN_PASSWORD }}
+      SONAR_ADMIN_PASSWORD: ${{ secrets.SONAR_ADMIN_PASSWORD }}
+    steps:
+      - name: Validate fresh setup inputs
+        run: |
+          set -euo pipefail
+          [[ "$CONFIRM" == FRESH && "$GITHUB_REF" == refs/heads/main ]] || { echo "Use main and confirm FRESH"; exit 1; }
+          [[ "$AWS_REGION" == us-east-1 || "$AWS_REGION" == us-west-2 ]]
+          python3 -c 'import os,ipaddress; n=ipaddress.ip_network(os.environ["ADMIN_CIDR"]); assert n.version==4 and n.prefixlen==32' || { echo "ADMIN_CIDR must be your public IPv4 /32"; exit 1; }
+          for secret in "$DB_PASSWORD" "$APP_DB_PASSWORD" "$GRAFANA_ADMIN_PASSWORD"; do
+            [[ "$secret" =~ ^[A-Za-z0-9_!#%+=.,:-]{16,41}$ ]] || { echo "Database and Grafana passwords must be 16-41 safe characters"; exit 1; }
+          done
+          [[ "$DB_PASSWORD" != "$APP_DB_PASSWORD" && "$DB_PASSWORD" != "$GRAFANA_ADMIN_PASSWORD" && "$APP_DB_PASSWORD" != "$GRAFANA_ADMIN_PASSWORD" ]]
+          [[ ${#SONAR_ADMIN_PASSWORD} -ge 16 && "$SONAR_ADMIN_PASSWORD" != "$DB_PASSWORD" && "$SONAR_ADMIN_PASSWORD" != "$APP_DB_PASSWORD" && "$SONAR_ADMIN_PASSWORD" != "$GRAFANA_ADMIN_PASSWORD" ]]
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - name: Reject an already-running FoodRush environment
+        run: |
+          set -euo pipefail
+          ids=$(aws ec2 describe-instances --filters "Name=tag:Name,Values=foodrush-app,foodrush-sonar" "Name=instance-state-name,Values=pending,running,stopping,stopped" --query 'Reservations[].Instances[].InstanceId' --output text)
+          [[ -z "$ids" ]] || { echo "FoodRush instances already exist. Use individual workflows or clean up the old lab."; exit 1; }
+          aws sts get-caller-identity
+  infrastructure:
+    needs: preflight
+    uses: ./.github/workflows/terraform.yml
+    with:
+      operation: apply
+    secrets: inherit
+  prepare:
+    needs: infrastructure
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - name: Create private image repositories
+        run: |
+          set -euo pipefail
+          for repo in foodrush-frontend foodrush-backend; do
+            if ! aws ecr describe-repositories --repository-names "$repo" >/dev/null 2>&1; then
+              aws ecr create-repository --repository-name "$repo" --image-scanning-configuration scanOnPush=true >/dev/null
+            fi
+          done
+      - name: Prepare servers
+        run: |
+          set -euo pipefail
+          for role in app sonar; do
+            target=$(aws ec2 describe-instances --filters "Name=tag:Name,Values=foodrush-$role" "Name=instance-state-name,Values=running" --query 'Reservations[].Instances[].InstanceId' --output text)
+            bash scripts/ssm-run.sh "$target" scripts/bootstrap-host.sh "$role"
+          done
+  ci:
+    needs: prepare
+    uses: ./.github/workflows/build-push.yml
+    with:
+      bootstrap_sonar: true
+    secrets: inherit
+  deploy:
+    needs: ci
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
+      ADMIN_CIDR: ${{ vars.ADMIN_CIDR }}
+      DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
+      APP_DB_PASSWORD: ${{ secrets.APP_DB_PASSWORD }}
+      GRAFANA_ADMIN_PASSWORD: ${{ secrets.GRAFANA_ADMIN_PASSWORD }}
+      PREFIX: /foodrush/bootstrap/app/${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - name: Initial application and monitoring deployment
+        run: |
+          set -euo pipefail
+          target=$(aws ec2 describe-instances --filters "Name=tag:Name,Values=foodrush-app" "Name=instance-state-name,Values=running" --query 'Reservations[].Instances[].InstanceId' --output text)
+          [[ "$target" =~ ^i-[0-9a-f]+$ ]]
+          endpoint=$(aws rds describe-db-instances --db-instance-identifier foodrush-mysql --query 'DBInstances[0].Endpoint.Address' --output text)
+          account=$(aws sts get-caller-identity --query Account --output text)
+          registry="$account.dkr.ecr.$AWS_REGION.amazonaws.com"
+          aws ssm put-parameter --name "$PREFIX/master" --type SecureString --value "$DB_PASSWORD" --overwrite >/dev/null
+          aws ssm put-parameter --name "$PREFIX/database" --type SecureString --value "$APP_DB_PASSWORD" --overwrite >/dev/null
+          aws ssm put-parameter --name "$PREFIX/grafana" --type SecureString --value "$GRAFANA_ADMIN_PASSWORD" --overwrite >/dev/null
+          bash scripts/ssm-run.sh "$target" scripts/bootstrap-app.sh "$AWS_REGION" "$registry" "$GITHUB_SHA" "$endpoint" "$PREFIX" "$GITHUB_REPOSITORY"
+      - name: Remove temporary encrypted bootstrap parameters
+        if: always()
+        run: |
+          for name in master database grafana; do
+            aws ssm delete-parameter --name "$PREFIX/$name" >/dev/null || echo "::warning::Check temporary parameter $PREFIX/$name"
+          done
+      - name: Allow trusted Grafana browser access
+        run: |
+          set -euo pipefail
+          group=$(aws ec2 describe-instances --filters "Name=tag:Name,Values=foodrush-app" "Name=instance-state-name,Values=running" --query 'Reservations[0].Instances[0].SecurityGroups[0].GroupId' --output text)
+          aws ec2 authorize-security-group-ingress --group-id "$group" --protocol tcp --port 3000 --cidr "$ADMIN_CIDR" >/dev/null
+      - name: Create CloudWatch dashboard
+        run: bash scripts/cloudwatch-dashboard.sh
+      - name: Deployment summary
+        run: |
+          ip=$(aws ec2 describe-instances --filters "Name=tag:Name,Values=foodrush-app" "Name=instance-state-name,Values=running" --query 'Reservations[0].Instances[0].PublicIpAddress' --output text)
+          {
+            echo "### FoodRush environment ready"
+            echo "- Application: http://$ip"
+            echo "- Grafana: http://$ip:3000 (admin)"
+            echo "- SonarQube: private SSM port forwarding, port 9000"
+            echo "- CloudWatch: FoodRush-Infrastructure-Monitoring"
+            echo "- Image tag: $GITHUB_SHA"
+          } >> "$GITHUB_STEP_SUMMARY"
