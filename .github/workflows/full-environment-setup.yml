@@ -27,11 +27,35 @@ jobs:
           set -euo pipefail
           [[ "$CONFIRM" == FRESH && "$GITHUB_REF" == refs/heads/main ]] || { echo "Use main and confirm FRESH"; exit 1; }
           [[ "$AWS_REGION" == us-east-1 || "$AWS_REGION" == us-west-2 ]]
-          for secret in "$DB_PASSWORD" "$APP_DB_PASSWORD" "$GRAFANA_ADMIN_PASSWORD"; do
-            [[ "$secret" =~ ^[A-Za-z0-9_!#%+=.,:-]{16,41}$ ]] || { echo "Database and Grafana passwords must be 16-41 safe characters"; exit 1; }
+          invalid=0
+          for name in DB_PASSWORD APP_DB_PASSWORD GRAFANA_ADMIN_PASSWORD SONAR_ADMIN_PASSWORD; do
+            value="${!name}"
+            if [[ -z "$value" ]]; then
+              echo "::error::$name is missing or empty"
+              invalid=1
+            elif [[ "$name" == SONAR_ADMIN_PASSWORD ]]; then
+              if [[ ${#value} -lt 16 ]]; then
+                echo "::error::$name must contain at least 16 characters"
+                invalid=1
+              fi
+            elif [[ ! "$value" =~ ^[A-Za-z0-9_!#%+=.,:-]{16,41}$ ]]; then
+              echo "::error::$name must contain 16-41 characters using letters, numbers or ! # % + = _ . , : -"
+              invalid=1
+            fi
           done
-          [[ "$DB_PASSWORD" != "$APP_DB_PASSWORD" && "$DB_PASSWORD" != "$GRAFANA_ADMIN_PASSWORD" && "$APP_DB_PASSWORD" != "$GRAFANA_ADMIN_PASSWORD" ]]
-          [[ ${#SONAR_ADMIN_PASSWORD} -ge 16 && "$SONAR_ADMIN_PASSWORD" != "$DB_PASSWORD" && "$SONAR_ADMIN_PASSWORD" != "$APP_DB_PASSWORD" && "$SONAR_ADMIN_PASSWORD" != "$GRAFANA_ADMIN_PASSWORD" ]]
+          names=(DB_PASSWORD APP_DB_PASSWORD GRAFANA_ADMIN_PASSWORD SONAR_ADMIN_PASSWORD)
+          for ((i=0;i<${#names[@]};i++)); do
+            for ((j=i+1;j<${#names[@]};j++)); do
+              a="${names[i]}"
+              b="${names[j]}"
+              if [[ -n "${!a}" && "${!a}" == "${!b}" ]]; then
+                echo "::error::$a and $b must use different passwords"
+                invalid=1
+              fi
+            done
+          done
+          unset value
+          [[ "$invalid" == 0 ]]
       - uses: aws-actions/configure-aws-credentials@v4
         with:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
