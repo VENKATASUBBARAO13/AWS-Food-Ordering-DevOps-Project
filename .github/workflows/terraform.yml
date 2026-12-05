@@ -9,6 +9,12 @@ on:
         default: plan
         required: true
 
+  workflow_call:
+    inputs:
+      operation:
+        type: string
+        required: true
+
 permissions:
   contents: read
 concurrency:
