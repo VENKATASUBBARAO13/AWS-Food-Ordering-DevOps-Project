@@ -72,27 +72,37 @@ The application and SonarQube use separate Amazon Linux 2023 EC2 instances. Terr
 
 ## Repository layout
 
-```text
-.github/workflows/
-  full-environment-setup.yml  FRESH orchestration and RESUME recovery
-  terraform.yml        Infrastructure plan/apply/destroy
-  sonarqube.yml         Coverage and quality analysis via SSM
-  build-push.yml        Test, scan, build and publish images
-  deploy.yml            Deploy an existing image tag via SSM
-frontend/              React source, tests, Dockerfile, Nginx configuration
-backend/               Express API, tests, Dockerfile
-database/              SQL schema and seed data
-terraform/             EC2, RDS, IAM, security groups and remote-state configuration
-monitoring/            Compose, Prometheus and Grafana provisioning
-scripts/
-  ssm-run.sh             SSM execution and completion verification
-  bootstrap-host.sh      Docker, Compose and SonarQube installation
-  bootstrap-app.sh       RDS initialization, application and monitoring setup
-  cloudwatch-dashboard.sh  Native AWS infrastructure dashboard
-compose.database.yml   Local MySQL development service
-compose.prod.yml       AWS application deployment
-sonar-project.properties
-```
+### Application & infrastructure
+
+| Directory / File | Purpose |
+| :--- | :--- |
+| 📁 [`frontend/`](frontend/) | React, Vite, Nginx, Dockerfile and frontend tests |
+| 📁 [`backend/`](backend/) | Node.js, Express API, Dockerfile and backend tests |
+| 📁 [`database/`](database/) | MySQL schema and seed data |
+| 📁 [`terraform/`](terraform/) | EC2, RDS, IAM, networking and remote state |
+| 📁 [`monitoring/`](monitoring/) | Prometheus, Node Exporter and Grafana configuration |
+| 📄 [`compose.database.yml`](compose.database.yml) | Local MySQL development service |
+| 📄 [`compose.prod.yml`](compose.prod.yml) | AWS application deployment |
+| 📄 [`sonar-project.properties`](sonar-project.properties) | SonarQube analysis configuration |
+
+### GitHub Actions workflows
+
+| Workflow | Purpose |
+| :--- | :--- |
+| [`full-environment-setup.yml`](.github/workflows/full-environment-setup.yml) | Fresh environment setup and deployment recovery |
+| [`terraform.yml`](.github/workflows/terraform.yml) | Infrastructure plan, apply and destroy |
+| [`sonarqube.yml`](.github/workflows/sonarqube.yml) | Code quality and coverage analysis via SSM |
+| [`build-push.yml`](.github/workflows/build-push.yml) | Test, scan, build and publish Docker images |
+| [`deploy.yml`](.github/workflows/deploy.yml) | Deploy existing ECR images to EC2 via SSM |
+
+### Automation scripts
+
+| Script | Purpose |
+| :--- | :--- |
+| [`ssm-run.sh`](scripts/ssm-run.sh) | Remote script execution and completion verification |
+| [`bootstrap-host.sh`](scripts/bootstrap-host.sh) | Docker, Compose and SonarQube installation |
+| [`bootstrap-app.sh`](scripts/bootstrap-app.sh) | RDS initialization, application deployment and monitoring |
+| [`cloudwatch-dashboard.sh`](scripts/cloudwatch-dashboard.sh) | Automated CloudWatch dashboard creation |
 
 ## Automated deployment (recommended)
 
