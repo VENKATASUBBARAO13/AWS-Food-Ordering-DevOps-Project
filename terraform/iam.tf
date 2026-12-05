@@ -47,3 +47,17 @@ resource "aws_iam_role_policy" "ecr_pull" {
   role   = aws_iam_role.ec2["app"].name
   policy = data.aws_iam_policy_document.ecr_pull.json
 }
+
+# Temporary bootstrap credentials are retrieved by the application host only.
+resource "aws_iam_role_policy" "bootstrap" {
+  name = "foodrush-bootstrap-parameters"
+  role = aws_iam_role.ec2["app"].name
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect = "Allow"
+      Action = ["ssm:GetParameter"]
+      Resource = "arn:${data.aws_partition.current.partition}:ssm:${var.aws_region}:${data.aws_caller_identity.current.account_id}:parameter/foodrush/bootstrap/app/*"
+    }]
+  })
+}
