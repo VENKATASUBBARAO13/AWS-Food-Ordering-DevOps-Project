@@ -36,18 +36,39 @@ tmp=$(mktemp -d)
 cleanup() { rm -rf "$tmp"; docker logout "$registry" >/dev/null 2>&1 || true; }
 trap cleanup EXIT
 curl -fsSL --retry 3 https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem -o "$tmp/rds.pem"
-printf '[client]\nuser=foodrushadmin\npassword=%s\nhost=%s\nport=3306\nssl-mode=VERIFY_IDENTITY\nssl-ca=/work/rds.pem\ndefault-character-set=utf8mb4\n' "$master" "$endpoint" > "$tmp/client.cnf"
+printf '[client]\nuser=foodrushadmin\npassword="%s"\nhost=%s\nport=3306\nssl-mode=VERIFY_IDENTITY\nssl-ca=/work/rds.pem\ndefault-character-set=utf8mb4\nconnect-timeout=10\n' "$master" "$endpoint" > "$tmp/client.cnf"
 {
   cat database/01-schema.sql database/02-seed.sql
   printf "CREATE USER IF NOT EXISTS 'foodrush_app'@'%%' IDENTIFIED BY '%s';\n" "$app_pass"
   printf "ALTER USER 'foodrush_app'@'%%' IDENTIFIED BY '%s';\n" "$app_pass"
   printf "GRANT SELECT, INSERT ON foodrush.* TO 'foodrush_app'@'%%';\n"
 } > "$tmp/init.sql"
-# Suppress SQL error text in logs because an error could include a password.
-if ! docker run --rm -i --user 0:0 -v "$tmp:/work:ro" mysql:8.4 mysql --defaults-extra-file=/work/client.cnf foodrush < "$tmp/init.sql" > "$tmp/mysql.log" 2>&1; then
-  echo "Database initialization failed. Check RDS connectivity, credentials and SQL locally."
+# Keep raw MySQL output private; report only numeric error codes, never SQL text.
+mysql_error() {
+  local codes
+  codes=$(grep -oE 'ERROR [0-9]{3,5}( \([A-Z0-9]{5}\))?' "$tmp/mysql.log" | sort -u | tr '\n' ' ' || true)
+  echo "MySQL $1 failed. Error codes: ${codes:-none (check Docker/client configuration)}"
+}
+docker pull mysql:8.4
+mysql_client() {
+  docker run --rm -i --network host --user 0:0 -v "$tmp:/work:ro" mysql:8.4 mysql --defaults-file=/work/client.cnf "$@"
+}
+connected=false
+for attempt in {1..6}; do
+  if mysql_client foodrush -e 'SELECT 1' > "$tmp/mysql.log" 2>&1; then
+    connected=true
+    break
+  fi
+  mysql_error connection
+  sleep 5
+done
+[[ "$connected" == true ]] || exit 1
+echo "Verified RDS connectivity, administrator authentication and TLS"
+if ! mysql_client foodrush < "$tmp/init.sql" > "$tmp/mysql.log" 2>&1; then
+  mysql_error initialization
   exit 1
 fi
+echo "Database schema, seed data and application user initialized"
 printf 'ECR_REGISTRY=%s\nIMAGE_TAG=%s\nDB_HOST=%s\nDB_USER=foodrush_app\nDB_PASSWORD=\x27%s\x27\n' "$registry" "$tag" "$endpoint" "$app_pass" > .env
 chmod 600 .env
 aws ecr get-login-password --region "$region" | docker login --username AWS --password-stdin "$registry"
