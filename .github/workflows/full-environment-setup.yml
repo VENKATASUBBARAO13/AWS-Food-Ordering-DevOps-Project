@@ -17,7 +17,6 @@ jobs:
     env:
       CONFIRM: ${{ inputs.confirm }}
       AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
-      ADMIN_CIDR: ${{ vars.ADMIN_CIDR }}
       DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
       APP_DB_PASSWORD: ${{ secrets.APP_DB_PASSWORD }}
       GRAFANA_ADMIN_PASSWORD: ${{ secrets.GRAFANA_ADMIN_PASSWORD }}
@@ -28,7 +27,6 @@ jobs:
           set -euo pipefail
           [[ "$CONFIRM" == FRESH && "$GITHUB_REF" == refs/heads/main ]] || { echo "Use main and confirm FRESH"; exit 1; }
           [[ "$AWS_REGION" == us-east-1 || "$AWS_REGION" == us-west-2 ]]
-          python3 -c 'import os,ipaddress; n=ipaddress.ip_network(os.environ["ADMIN_CIDR"]); assert n.version==4 and n.prefixlen==32' || { echo "ADMIN_CIDR must be your public IPv4 /32"; exit 1; }
           for secret in "$DB_PASSWORD" "$APP_DB_PASSWORD" "$GRAFANA_ADMIN_PASSWORD"; do
             [[ "$secret" =~ ^[A-Za-z0-9_!#%+=.,:-]{16,41}$ ]] || { echo "Database and Grafana passwords must be 16-41 safe characters"; exit 1; }
           done
@@ -93,7 +91,6 @@ jobs:
     timeout-minutes: 40
     env:
       AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
-      ADMIN_CIDR: ${{ vars.ADMIN_CIDR }}
       DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
       APP_DB_PASSWORD: ${{ secrets.APP_DB_PASSWORD }}
       GRAFANA_ADMIN_PASSWORD: ${{ secrets.GRAFANA_ADMIN_PASSWORD }}
@@ -124,11 +121,6 @@ jobs:
           for name in master database grafana; do
             aws ssm delete-parameter --name "$PREFIX/$name" >/dev/null || echo "::warning::Check temporary parameter $PREFIX/$name"
           done
-      - name: Allow trusted Grafana browser access
-        run: |
-          set -euo pipefail
-          group=$(aws ec2 describe-instances --filters "Name=tag:Name,Values=foodrush-app" "Name=instance-state-name,Values=running" --query 'Reservations[0].Instances[0].SecurityGroups[0].GroupId' --output text)
-          aws ec2 authorize-security-group-ingress --group-id "$group" --protocol tcp --port 3000 --cidr "$ADMIN_CIDR" >/dev/null
       - name: Create CloudWatch dashboard
         run: bash scripts/cloudwatch-dashboard.sh
       - name: Deployment summary
@@ -136,8 +128,8 @@ jobs:
           ip=$(aws ec2 describe-instances --filters "Name=tag:Name,Values=foodrush-app" "Name=instance-state-name,Values=running" --query 'Reservations[0].Instances[0].PublicIpAddress' --output text)
           {
             echo "### FoodRush environment ready"
-            echo "- Application: http://$ip"
-            echo "- Grafana: http://$ip:3000 (admin)"
+            echo "- Application: http://$ip (allow port 80 from My IP in EC2 if browser access is needed)"
+            echo "- Grafana: private by default; allow port 3000 from My IP in EC2 or use SSM forwarding"
             echo "- SonarQube: private SSM port forwarding, port 9000"
             echo "- CloudWatch: FoodRush-Infrastructure-Monitoring"
             echo "- Image tag: $GITHUB_SHA"
