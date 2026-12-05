@@ -3,8 +3,12 @@ on:
   workflow_dispatch:
     inputs:
       confirm:
-        description: "Confirm this is a fresh sandbox (type FRESH)"
+        description: "Type FRESH for new infrastructure or RESUME to retry initial deployment"
         required: true
+        type: string
+      image_tag:
+        description: "Existing full ECR image SHA (required only for RESUME)"
+        required: false
         type: string
 permissions:
   contents: read
@@ -16,6 +20,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       CONFIRM: ${{ inputs.confirm }}
+      IMAGE_TAG: ${{ inputs.image_tag }}
       AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
       DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
       APP_DB_PASSWORD: ${{ secrets.APP_DB_PASSWORD }}
@@ -25,7 +30,10 @@ jobs:
       - name: Validate fresh setup inputs
         run: |
           set -euo pipefail
-          [[ "$CONFIRM" == FRESH && "$GITHUB_REF" == refs/heads/main ]] || { echo "Use main and confirm FRESH"; exit 1; }
+          [[ "$GITHUB_REF" == refs/heads/main && ( "$CONFIRM" == FRESH || "$CONFIRM" == RESUME ) ]] || { echo "Use main and confirm FRESH or RESUME"; exit 1; }
+          if [[ "$CONFIRM" == RESUME ]]; then
+            [[ "$IMAGE_TAG" =~ ^[0-9a-f]{40}$ ]] || { echo "RESUME requires the existing image commit SHA"; exit 1; }
+          fi
           [[ "$AWS_REGION" == us-east-1 || "$AWS_REGION" == us-west-2 ]]
           invalid=0
           for name in DB_PASSWORD APP_DB_PASSWORD GRAFANA_ADMIN_PASSWORD SONAR_ADMIN_PASSWORD; do
@@ -62,13 +70,21 @@ jobs:
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
           aws-region: ${{ env.AWS_REGION }}
-      - name: Reject an already-running FoodRush environment
+      - name: Validate environment for selected operation
         run: |
           set -euo pipefail
           ids=$(aws ec2 describe-instances --filters "Name=tag:Name,Values=foodrush-app,foodrush-sonar" "Name=instance-state-name,Values=pending,running,stopping,stopped" --query 'Reservations[].Instances[].InstanceId' --output text)
-          [[ -z "$ids" ]] || { echo "FoodRush instances already exist. Use individual workflows or clean up the old lab."; exit 1; }
+          if [[ "$CONFIRM" == FRESH ]]; then
+            [[ -z "$ids" ]] || { echo "FoodRush instances already exist. Use RESUME for incomplete initial deployment or CD for updates."; exit 1; }
+          else
+            for repo in foodrush-frontend foodrush-backend; do
+              aws ecr describe-images --repository-name "$repo" --image-ids "imageTag=$IMAGE_TAG" --query 'imageDetails[0].imageDigest' --output text
+            done
+            aws rds wait db-instance-available --db-instance-identifier foodrush-mysql
+          fi
           aws sts get-caller-identity
   infrastructure:
+    if: inputs.confirm == 'FRESH'
     needs: preflight
     uses: ./.github/workflows/terraform.yml
     with:
@@ -110,7 +126,8 @@ jobs:
       bootstrap_sonar: true
     secrets: inherit
   deploy:
-    needs: ci
+    needs: [preflight, ci]
+    if: ${{ always() && !cancelled() && needs.preflight.result == 'success' && (needs.ci.result == 'success' || (inputs.confirm == 'RESUME' && needs.ci.result == 'skipped')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env:
@@ -119,6 +136,7 @@ jobs:
       APP_DB_PASSWORD: ${{ secrets.APP_DB_PASSWORD }}
       GRAFANA_ADMIN_PASSWORD: ${{ secrets.GRAFANA_ADMIN_PASSWORD }}
       PREFIX: /foodrush/bootstrap/app/${{ github.run_id }}-${{ github.run_attempt }}
+      IMAGE_TAG: ${{ inputs.confirm == 'RESUME' && inputs.image_tag || github.sha }}
     steps:
       - uses: actions/checkout@v4
       - uses: aws-actions/configure-aws-credentials@v4
@@ -138,7 +156,7 @@ jobs:
           aws ssm put-parameter --name "$PREFIX/master" --type SecureString --value "$DB_PASSWORD" --overwrite >/dev/null
           aws ssm put-parameter --name "$PREFIX/database" --type SecureString --value "$APP_DB_PASSWORD" --overwrite >/dev/null
           aws ssm put-parameter --name "$PREFIX/grafana" --type SecureString --value "$GRAFANA_ADMIN_PASSWORD" --overwrite >/dev/null
-          bash scripts/ssm-run.sh "$target" scripts/bootstrap-app.sh "$AWS_REGION" "$registry" "$GITHUB_SHA" "$endpoint" "$PREFIX" "$GITHUB_REPOSITORY"
+          bash scripts/ssm-run.sh "$target" scripts/bootstrap-app.sh "$AWS_REGION" "$registry" "$IMAGE_TAG" "$endpoint" "$PREFIX" "$GITHUB_REPOSITORY"
       - name: Remove temporary encrypted bootstrap parameters
         if: always()
         run: |
@@ -156,5 +174,5 @@ jobs:
             echo "- Grafana: private by default; allow port 3000 from My IP in EC2 or use SSM forwarding"
             echo "- SonarQube: private SSM port forwarding, port 9000"
             echo "- CloudWatch: FoodRush-Infrastructure-Monitoring"
-            echo "- Image tag: $GITHUB_SHA"
+            echo "- Image tag: $IMAGE_TAG"
           } >> "$GITHUB_STEP_SUMMARY"
