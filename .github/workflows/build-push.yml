@@ -2,6 +2,11 @@ name: FoodRush CI - Build and push to ECR
 
 on:
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      bootstrap_sonar:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -25,6 +30,8 @@ jobs:
   quality:
     needs: test
     uses: ./.github/workflows/sonarqube.yml
+    with:
+      bootstrap_sonar: ${{ inputs.bootstrap_sonar || false }}
     secrets: inherit
 
   publish:
