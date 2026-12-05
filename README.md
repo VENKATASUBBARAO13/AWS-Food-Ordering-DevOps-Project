@@ -2,16 +2,22 @@
 
 A hands-on AWS deployment of a three-tier food ordering demo using Docker Compose, Terraform, GitHub Actions, SonarQube, Amazon ECR, Amazon RDS and infrastructure monitoring.
 
-**Status:** Deployed and tested in the Pluralsight AWS sandbox (us-east-1). This is an educational demo, not a production ordering or payment service. The sandbox endpoints are temporary.
+**Status:** Deployed and tested in a Pluralsight AWS sandbox (us-east-1), including infrastructure recreation and successful automated deployment recovery. A clean, uninterrupted FRESH run with the final fixes remains to be validated. This is an educational demo, not a production ordering or payment service. Sandbox endpoints are temporary.
 
 ## Architecture
 
 ```mermaid
 flowchart TD
     Dev[Developer] --> Repo[GitHub repository]
-    Repo --> TF[GitHub Actions: Terraform]
-    Repo --> CI[GitHub Actions: CI]
+    Repo --> Setup[Full Environment Setup: FRESH or RESUME]
+    Setup -->|FRESH| TF[GitHub Actions: Terraform]
+    TF --> Prep[SSM server bootstrap and ECR setup]
+    Prep --> CI[GitHub Actions: CI]
     Repo --> CD[GitHub Actions: CD]
+    Setup -->|RESUME| Init[SSM application and monitoring bootstrap]
+    Build --> Init
+    Init --> App
+    Init --> CW
     TF --> State[(Private S3 Terraform state)]
     TF --> App
     TF --> Sonar
@@ -42,14 +48,14 @@ flowchart TD
     RDS -. AWS metrics .-> CW
 ```
 
-The application and SonarQube use separate Amazon Linux 2023 EC2 instances. Terraform reuses the default VPC and provisions EC2, RDS, IAM and supporting security groups/subnet group. ECR repositories, browser access rules and the CloudWatch dashboard were configured in the AWS console. Application and monitoring containers are managed by separate Compose projects.
+The application and SonarQube use separate Amazon Linux 2023 EC2 instances. Terraform reuses the default VPC and provisions EC2, RDS, IAM and supporting security groups/subnet group. ECR repositories and the CloudWatch dashboard are now created by the full setup workflow. Browser access rules are configured manually. SSM Run Command handles software installation and initial deployment; temporary SSM SecureString parameters carry bootstrap credentials. Application and monitoring containers are managed by separate Compose projects.
 
 ## Technology stack
 
 | Layer | Technologies |
 | --- | --- |
 | Infrastructure | Terraform, EC2, IAM, default VPC, security groups, S3 state |
-| CI/CD | GitHub Actions, AWS Systems Manager |
+| CI/CD and bootstrap | GitHub Actions, AWS Systems Manager Run Command, Parameter Store, Bash |
 | Quality | SonarQube Community Build, SonarScanner, Vitest, React Testing Library, LCOV |
 | Containers | Docker multi-stage builds, Docker Compose, Amazon ECR |
 | Application | React, Vite, Nginx, Node.js, Express |
@@ -68,6 +74,7 @@ The application and SonarQube use separate Amazon Linux 2023 EC2 instances. Terr
 
 ```text
 .github/workflows/
+  full-environment-setup.yml  FRESH orchestration and RESUME recovery
   terraform.yml        Infrastructure plan/apply/destroy
   sonarqube.yml         Coverage and quality analysis via SSM
   build-push.yml        Test, scan, build and publish images
@@ -77,12 +84,85 @@ backend/               Express API, tests, Dockerfile
 database/              SQL schema and seed data
 terraform/             EC2, RDS, IAM, security groups and remote-state configuration
 monitoring/            Compose, Prometheus and Grafana provisioning
+scripts/
+  ssm-run.sh             SSM execution and completion verification
+  bootstrap-host.sh      Docker, Compose and SonarQube installation
+  bootstrap-app.sh       RDS initialization, application and monitoring setup
+  cloudwatch-dashboard.sh  Native AWS infrastructure dashboard
 compose.database.yml   Local MySQL development service
 compose.prod.yml       AWS application deployment
 sonar-project.properties
 ```
 
-## Deployment walkthrough
+## Automated deployment (recommended)
+
+### 1. Configure GitHub Actions secrets
+
+In the repository, open Settings → Secrets and variables → Actions → Repository secrets.
+
+| Secret | Purpose |
+| --- | --- |
+| AWS_ACCESS_KEY_ID | Current sandbox access key |
+| AWS_SECRET_ACCESS_KEY | Current sandbox secret key |
+| AWS_SESSION_TOKEN | Only if issued by the sandbox |
+| DB_PASSWORD | RDS administrator password |
+| APP_DB_PASSWORD | Dedicated MySQL application user password |
+| GRAFANA_ADMIN_PASSWORD | Grafana administrator password |
+| SONAR_ADMIN_PASSWORD | SonarQube administrator password |
+
+Use unique, randomly generated passwords for all four password secrets. The RDS, application and Grafana passwords must contain 16–41 characters from letters, digits and the symbols `! # % + = _ . , : -` (no spaces). The SonarQube password must have at least 16 characters and satisfy SonarQube's password requirements. Update expired AWS credentials each time the sandbox changes.
+
+No ADMIN_CIDR repository variable or manually generated SONAR_TOKEN is required. AWS_REGION is optional (defaults to us-east-1). Do not commit secrets or .env files.
+
+### 2. Run a fresh setup
+
+Open Actions → [FoodRush - Full Environment Setup](https://github.com/VENKATASUBBARAO13/AWS-Food-Ordering-DevOps-Project/actions/workflows/full-environment-setup.yml) → Run workflow. Select main, enter `FRESH` in confirm, and leave image_tag empty.
+
+The workflow:
+
+1. Validates credentials and password requirements; rejects existing FoodRush EC2 instances.
+2. Applies Terraform using private S3 remote state to provision EC2, RDS and supporting IAM/networking.
+3. Creates both private ECR repositories and prepares the EC2 hosts via SSM.
+4. Runs tests, configures SonarQube, creates a temporary analysis token, checks the Quality Gate, and publishes commit-SHA-tagged images.
+5. Initializes RDS using verified TLS, loads schema and seed data, and creates a restricted application database user.
+6. Deploys both application containers and three monitoring containers using Docker Compose.
+7. Provisions the Grafana dashboard and checks Prometheus/Node Exporter health.
+8. Removes temporary encrypted bootstrap parameters and creates the CloudWatch dashboard.
+
+No manual package installation, MySQL initialization or SonarQube token generation is required in this workflow.
+
+### 3. Recover an incomplete initial deployment
+
+If infrastructure, host preparation and CI have succeeded but initial deployment fails **before application containers are created**, run the same workflow with confirm = `RESUME` and image_tag = the full 40-character commit SHA published successfully to both ECR repositories.
+
+RESUME validates the existing images and database, skips Terraform, host preparation and CI, and retries initial deployment. It uses the same sandbox and existing AWS resources. Do not run FRESH again over an existing deployment or use RESUME for normal application updates. If application containers already exist, the bootstrap guard prevents reinitialization; investigate the remaining failure without deleting data.
+
+For regular code updates, use the CI workflow to publish new images, then CD with the new image SHA.
+
+### 4. Access and verify services
+
+The deployment summary provides the application public IP. In the foodrush-app security group, manually allow TCP port 80 and, if needed, port 3000 from My IP. Use the EC2 public IP for the application and port 3000 for Grafana (admin login). Use SSM port forwarding for SonarQube on port 9000. Keep ports 3306, 5000, 9090 and 9100 closed to public internet access.
+
+Connect to foodrush-app using Session Manager and run:
+
+```bash
+sudo docker ps
+curl -fsS http://localhost/api/health; echo
+curl -fsS http://localhost:3000/api/health; echo
+curl -fsS http://localhost:9090/-/ready; echo
+```
+
+Expect five running application/monitoring containers, a healthy backend with database connected, Grafana database status ok and Prometheus ready. Check FoodRush-Infrastructure-Monitoring in the CloudWatch console.
+
+### 5. Verified automation and recovery
+
+- [Fresh infrastructure and CI run](https://github.com/VENKATASUBBARAO13/AWS-Food-Ordering-DevOps-Project/actions/runs/47518596695): infrastructure, host preparation, tests, Quality Gate and ECR publication passed; initial database deployment failed.
+- [Successful RESUME run](https://github.com/VENKATASUBBARAO13/AWS-Food-Ordering-DevOps-Project/actions/runs/47522395729): verified RDS connectivity and TLS, schema and seed data initialization, application health, Grafana provisioning, Node Exporter scrape and SSM completion marker. The CloudWatch creation step passed and the user verified the running services.
+- The recovery reused existing infrastructure and ECR images without reinstalling the hosts or rebuilding the images.
+- An earlier SSM execution produced a misleading success when the remote script ended prematurely. The helper now executes a temporary script with isolated stdin and requires a completion marker before reporting success.
+- A clean uninterrupted FRESH execution with all final fixes is still to be validated.
+
+## Manual deployment walkthrough (reference only)
 
 ### 1. Prepare AWS and GitHub
 
@@ -96,7 +176,7 @@ Start a supported Pluralsight AWS sandbox in us-east-1. In GitHub Settings > Sec
 | DB_PASSWORD | RDS administrator password (16–41 characters; see Terraform validation) |
 | SONAR_TOKEN | SonarQube project analysis token, created after SonarQube setup |
 
-Optional repository variables: AWS_REGION (defaults to us-east-1), ADMIN_CIDR (single trusted public IPv4 /32), EC2_KEY_NAME (only if SSH is needed). Do not commit credentials or .env files. Sandbox credentials expire.
+Optional repository variables for the standalone Terraform workflow: AWS_REGION (defaults to us-east-1), EC2_KEY_NAME (only if SSH is needed). Browser ingress can be configured manually in the console; no IP variable is required. Do not commit credentials or .env files. Sandbox credentials expire.
 
 ### 2. Provision infrastructure
 
